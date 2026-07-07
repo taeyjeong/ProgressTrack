@@ -1,10 +1,17 @@
 import SwiftUI
 import Observation
+import FirebaseFirestore
 
 @Observable
-class SessionViewModel {
+@MainActor
+final class SessionViewModel {
     // MARK: - History
-    var sessions: [WorkSession] = WorkSession.mockSessions
+    var sessions: [WorkSession] = []
+    var notifications: [AppNotification] = []
+    var isDataLoading = false
+
+    // MARK: - User profile (synced from Firestore)
+    private(set) var userProfile: UserProfile?
 
     // MARK: - Active session
     var activeSession: WorkSession?
@@ -20,48 +27,171 @@ class SessionViewModel {
     var availableCategories: [SessionCategory] = SessionCategory.allCases.filter { $0 != .other }
     var customCategories: [CustomCategory] = []
 
-    func colorForCustomCategory(_ name: String) -> Color {
-        customCategories.first { $0.name == name }?.color ?? Color(hex: "#8E8E93")
+    private var timer: Timer?
+    private var sessionsListener: ListenerRegistration?
+    private var categoriesListener: ListenerRegistration?
+    private var notificationsListener: ListenerRegistration?
+    private var currentUserId: String?
+
+    private let firestoreService = FirestoreService.shared
+
+    var streakCount: Int { userProfile?.stats.currentStreak ?? 0 }
+    var recentSessions: [WorkSession] { Array(sessions.prefix(3)) }
+
+    var pomodoroWorkMinutes: Int { userProfile?.preferences.pomodoroWorkMinutes ?? 25 }
+    var pomodoroBreakMinutes: Int { userProfile?.preferences.pomodoroBreakMinutes ?? 5 }
+    var pomodoroLongBreakMinutes: Int { userProfile?.preferences.pomodoroLongBreakMinutes ?? 15 }
+    var pomodorosUntilLongBreak: Int { userProfile?.preferences.pomodorosUntilLongBreak ?? 4 }
+    var dailyFocusGoalMinutes: Int { userProfile?.preferences.dailyFocusGoalMinutes ?? 120 }
+
+    // MARK: - Auth binding
+
+    func bindToUser(uid: String?) {
+        let previousUid = currentUserId
+        guard uid != currentUserId else { return }
+
+        let inMemorySession = activeSession
+        let inMemoryElapsed = elapsedSeconds
+        let inMemoryPomodoros = pomodorosCompletedThisCycle
+        let hadActiveSession = isSessionActive
+
+        timer?.invalidate()
+        timer = nil
+        activeSession = nil
+        isSessionActive = false
+        isPaused = false
+
+        tearDownListeners()
+        currentUserId = uid
+
+        guard let uid else {
+            sessions = []
+            customCategories = []
+            notifications = []
+            userProfile = nil
+            availableCategories = SessionCategory.allCases.filter { $0 != .other }
+            if let previousUid {
+                Task {
+                    if hadActiveSession, let inMemorySession {
+                        await persistCompletedSession(
+                            uid: previousUid,
+                            session: inMemorySession,
+                            elapsedSeconds: inMemoryElapsed,
+                            pomodorosCompleted: inMemoryPomodoros,
+                            endDate: Date(),
+                            notes: ""
+                        )
+                    } else {
+                        await finalizeOrphanedActiveSession(uid: previousUid)
+                    }
+                }
+            }
+            return
+        }
+
+        isDataLoading = true
+        Task {
+            await loadUserProfile(uid: uid)
+            await finalizeOrphanedActiveSession(uid: uid)
+            startListeners(uid: uid)
+            isDataLoading = false
+        }
     }
 
-    func iconForCustomCategory(_ name: String) -> String {
-        customCategories.first { $0.name == name }?.icon ?? "tag.fill"
+    func updateUserProfile(_ profile: UserProfile) {
+        userProfile = profile
+        applyHiddenCategories(profile.preferences.hiddenBuiltInCategories)
+    }
+
+    private func loadUserProfile(uid: String) async {
+        do {
+            if let profile = try await firestoreService.fetchUserProfile(uid: uid) {
+                userProfile = profile
+                applyHiddenCategories(profile.preferences.hiddenBuiltInCategories)
+            }
+        } catch {
+            print("Failed to load user profile: \(error)")
+        }
+    }
+
+    private func applyHiddenCategories(_ hidden: [String]) {
+        availableCategories = SessionCategory.allCases
+            .filter { $0 != .other && !hidden.contains($0.rawValue) }
+    }
+
+    private func startListeners(uid: String) {
+        sessionsListener = firestoreService.listenSessions(uid: uid) { [weak self] sessions in
+            Task { @MainActor in self?.sessions = sessions }
+        }
+        categoriesListener = firestoreService.listenCustomCategories(uid: uid) { [weak self] categories in
+            Task { @MainActor in self?.customCategories = categories }
+        }
+        notificationsListener = firestoreService.listenNotifications(uid: uid) { [weak self] notifications in
+            Task { @MainActor in self?.notifications = notifications }
+        }
+    }
+
+    private func tearDownListeners() {
+        sessionsListener?.remove()
+        categoriesListener?.remove()
+        notificationsListener?.remove()
+        sessionsListener = nil
+        categoriesListener = nil
+        notificationsListener = nil
+    }
+
+    // MARK: - Categories
+
+    func colorForCustomCategory(_ id: String) -> Color {
+        customCategories.first { $0.id == id }?.color ?? Color(hex: "#8E8E93")
+    }
+
+    func iconForCustomCategory(_ id: String) -> String {
+        customCategories.first { $0.id == id }?.icon ?? "tag.fill"
+    }
+
+    func nameForCustomCategory(_ id: String) -> String {
+        customCategories.first { $0.id == id }?.name ?? "Other"
     }
 
     func isCategoryUsed(_ category: SessionCategory) -> Bool {
         sessions.contains { $0.category == category }
     }
 
-    func isCustomCategoryUsed(_ name: String) -> Bool {
-        sessions.contains { $0.customCategoryName == name }
+    func isCustomCategoryUsed(_ id: String) -> Bool {
+        sessions.contains { $0.customCategoryId == id }
     }
 
     func removeCategory(_ category: SessionCategory) {
-        guard !isCategoryUsed(category) else { return }
-        availableCategories.removeAll { $0 == category }
+        guard !isCategoryUsed(category), var profile = userProfile, let uid = currentUserId else { return }
+        var hidden = profile.preferences.hiddenBuiltInCategories
+        guard !hidden.contains(category.rawValue) else { return }
+        hidden.append(category.rawValue)
+        profile.preferences.hiddenBuiltInCategories = hidden
+        userProfile = profile
+        applyHiddenCategories(hidden)
+        Task {
+            try? await firestoreService.updateUserPreferences(uid: uid, preferences: profile.preferences)
+        }
     }
 
     func addCustomCategory(_ name: String, color: Color, icon: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !customCategories.contains(where: { $0.name == trimmed }) else { return }
-        customCategories.append(CustomCategory(name: trimmed, color: color, icon: icon))
+        guard !trimmed.isEmpty, !customCategories.contains(where: { $0.name == trimmed }), let uid = currentUserId else { return }
+        let category = CustomCategory(name: trimmed, color: color, icon: icon)
+        customCategories.append(category)
+        Task {
+            try? await firestoreService.addCustomCategory(uid: uid, category: category)
+        }
     }
 
-    func removeCustomCategory(_ name: String) {
-        guard !isCustomCategoryUsed(name) else { return }
-        customCategories.removeAll { $0.name == name }
+    func removeCustomCategory(_ id: String) {
+        guard !isCustomCategoryUsed(id), let uid = currentUserId else { return }
+        customCategories.removeAll { $0.id == id }
+        Task {
+            try? await firestoreService.deleteCustomCategory(uid: uid, categoryId: id)
+        }
     }
-
-    // MARK: - Settings
-    let pomodoroWorkMinutes = 25
-    let pomodoroBreakMinutes = 5
-    let pomodoroLongBreakMinutes = 15
-    let pomodorosUntilLongBreak = 4
-
-    private var timer: Timer?
-
-    var streakCount: Int { 5 }
-    var recentSessions: [WorkSession] { Array(sessions.prefix(3)) }
 
     // MARK: - History grouping
 
@@ -104,8 +234,6 @@ class SessionViewModel {
             .map { CategoryBreakdownItem(name: $0.key, color: $0.value.color, minutes: $0.value.minutes) }
             .sorted { $0.minutes > $1.minutes }
     }
-
-    // MARK: - Range-scoped stats
 
     func sessions(in range: AnalyticsRange) -> [WorkSession] {
         let cal = Calendar.current
@@ -174,8 +302,15 @@ class SessionViewModel {
 
     // MARK: - Session control
 
-    func pauseSession() { isPaused = true }
-    func resumeSession() { isPaused = false }
+    func pauseSession() {
+        isPaused = true
+        persistActiveSessionCheckpoint()
+    }
+
+    func resumeSession() {
+        isPaused = false
+        persistActiveSessionCheckpoint()
+    }
 
     func startSession(_ session: WorkSession) {
         activeSession = session
@@ -186,24 +321,25 @@ class SessionViewModel {
         pomodoroPhase = .work
         pomodoroSecondsRemaining = activeWorkMinutes * 60
         pomodorosCompletedThisCycle = 0
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async { self?.tick() }
-        }
+        startTimer()
+        persistActiveSessionCheckpoint()
     }
 
     func endSession(notes: String) {
         timer?.invalidate()
         timer = nil
-        guard var session = activeSession else { return }
-        session.endTime = Date()
-        session.durationMinutes = max(1, elapsedSeconds / 60)
-        session.pomodorosCompleted = pomodorosCompletedThisCycle
-        session.notes = notes
-        session.status = .completed
-        sessions.insert(session, at: 0)
-        activeSession = nil
-        isSessionActive = false
-        isPaused = false
+        guard let session = activeSession, let uid = currentUserId else { return }
+
+        Task {
+            await persistCompletedSession(
+                uid: uid,
+                session: session,
+                elapsedSeconds: elapsedSeconds,
+                pomodorosCompleted: pomodorosCompletedThisCycle,
+                endDate: Date(),
+                notes: notes
+            )
+        }
     }
 
     func toggleTask(taskId: UUID) {
@@ -212,6 +348,7 @@ class SessionViewModel {
         session.tasks[idx].completed.toggle()
         session.tasks[idx].completedAt = session.tasks[idx].completed ? Date() : nil
         activeSession = session
+        persistActiveSessionCheckpoint()
     }
 
     func addTask(title: String) {
@@ -220,9 +357,27 @@ class SessionViewModel {
         guard var session = activeSession else { return }
         session.tasks.append(SessionTask(title: trimmed))
         activeSession = session
+        persistActiveSessionCheckpoint()
+    }
+
+    func markNotificationRead(_ notification: AppNotification) {
+        guard let uid = currentUserId else { return }
+        if let idx = notifications.firstIndex(where: { $0.id == notification.id }) {
+            notifications[idx].read = true
+        }
+        Task {
+            try? await firestoreService.markNotificationRead(uid: uid, notificationId: notification.id)
+        }
     }
 
     // MARK: - Private
+
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
 
     private func tick() {
         guard !isPaused else { return }
@@ -232,6 +387,9 @@ class SessionViewModel {
             pomodoroSecondsRemaining -= 1
         } else {
             advancePomodoroPhase()
+        }
+        if elapsedSeconds % 30 == 0 {
+            persistActiveSessionCheckpoint()
         }
     }
 
@@ -250,5 +408,126 @@ class SessionViewModel {
             pomodoroPhase = .work
             pomodoroSecondsRemaining = activeWorkMinutes * 60
         }
+    }
+
+    private func persistActiveSessionCheckpoint() {
+        guard let uid = currentUserId, let session = activeSession else { return }
+        let document = ActiveSessionDocument(
+            session: session.toSessionDocument(),
+            elapsedSeconds: elapsedSeconds,
+            pomodoroPhase: pomodoroPhase.firestoreValue,
+            pomodoroSecondsRemaining: pomodoroSecondsRemaining,
+            pomodorosCompletedThisCycle: pomodorosCompletedThisCycle,
+            isPaused: isPaused,
+            activeWorkMinutes: activeWorkMinutes,
+            lastTickAt: Date()
+        )
+        Task {
+            try? await firestoreService.saveActiveSession(uid: uid, document: document)
+        }
+    }
+
+    private func finalizeOrphanedActiveSession(uid: String) async {
+        guard let document = try? await firestoreService.fetchActiveSession(uid: uid) else { return }
+
+        let session = WorkSession.from(document.session)
+        if (try? await firestoreService.sessionExists(uid: uid, sessionId: session.id.uuidString)) == true {
+            try? await firestoreService.deleteActiveSession(uid: uid)
+            return
+        }
+
+        await persistCompletedSession(
+            uid: uid,
+            session: session,
+            elapsedSeconds: document.elapsedSeconds,
+            pomodorosCompleted: document.pomodorosCompletedThisCycle,
+            endDate: document.lastTickAt,
+            notes: ""
+        )
+    }
+
+    private func persistCompletedSession(
+        uid: String,
+        session: WorkSession,
+        elapsedSeconds: Int,
+        pomodorosCompleted: Int,
+        endDate: Date,
+        notes: String
+    ) async {
+        var session = session
+        session.endTime = endDate
+        session.durationMinutes = max(1, elapsedSeconds / 60)
+        session.pomodorosCompleted = pomodorosCompleted
+        session.notes = notes
+        session.status = .completed
+
+        var stats = userProfile?.stats ?? UserStats()
+        StreakCalculator.applyCompletedSession(
+            stats: &stats,
+            sessionEndDate: endDate,
+            durationMinutes: session.durationMinutes
+        )
+
+        if var profile = userProfile {
+            profile.stats = stats
+            userProfile = profile
+        }
+
+        timer?.invalidate()
+        timer = nil
+        activeSession = nil
+        isSessionActive = false
+        isPaused = false
+
+        let notification = makeSessionCompletedNotification(for: session)
+        do {
+            try await firestoreService.saveCompletedSession(
+                uid: uid,
+                session: session,
+                stats: stats,
+                notification: notification
+            )
+            if let goalNotification = makeDailyGoalNotificationIfNeeded(addedMinutes: session.durationMinutes) {
+                try? await FirestorePath.notifications(uid).document(goalNotification.id)
+                    .setData(try goalNotification.asFirestoreData())
+            }
+        } catch {
+            print("Failed to save completed session: \(error)")
+        }
+    }
+
+
+    private func makeSessionCompletedNotification(for session: WorkSession) -> AppNotification {
+        AppNotification(
+            id: UUID().uuidString,
+            type: "sessionCompleted",
+            title: "Session completed",
+            subtitle: "\"\(session.name)\" — \(session.formattedDuration) logged.",
+            icon: "checkmark.circle.fill",
+            iconColorHex: "#5856D6",
+            read: false,
+            relatedSessionId: session.id.uuidString,
+            createdAt: Date()
+        )
+    }
+
+    private func makeDailyGoalNotificationIfNeeded(addedMinutes: Int = 0) -> AppNotification? {
+        let todayMinutes = totalFocusMinutes(in: .today) + addedMinutes
+        guard todayMinutes >= dailyFocusGoalMinutes else { return nil }
+        let alreadyNotified = notifications.contains {
+            $0.type == "goalHit" && Calendar.current.isDateInToday($0.createdAt)
+        }
+        guard !alreadyNotified else { return nil }
+        return AppNotification(
+            id: UUID().uuidString,
+            type: "goalHit",
+            title: "You hit your daily focus goal",
+            subtitle: "\(formatMinutes(todayMinutes)) of focused work logged today.",
+            icon: "target",
+            iconColorHex: "#34C759",
+            read: false,
+            relatedSessionId: nil,
+            createdAt: Date()
+        )
     }
 }

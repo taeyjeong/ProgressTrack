@@ -55,7 +55,9 @@ struct SessionSetupSheet: View {
             if showAddCategory {
                 AddCategoryPopup(isPresented: $showAddCategory) { name, color, icon in
                     vm.addCustomCategory(name, color: color, icon: icon)
-                    selectedCategoryKey = name
+                    if let added = vm.customCategories.first(where: { $0.name == name.trimmingCharacters(in: .whitespaces) }) {
+                        selectedCategoryKey = added.id
+                    }
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .center)))
             }
@@ -105,16 +107,16 @@ struct SessionSetupSheet: View {
         }
         .onChange(of: vm.availableCategories) { _, cats in
             let keys = cats.map(\.rawValue)
-            let customKeys = vm.customCategories.map(\.name)
+            let customKeys = vm.customCategories.map(\.id)
             if !keys.contains(selectedCategoryKey) && !customKeys.contains(selectedCategoryKey) {
                 selectedCategoryKey = cats.first?.rawValue ?? customKeys.first ?? ""
             }
         }
         .onChange(of: vm.customCategories) { _, cats in
-            let names = cats.map(\.name)
+            let ids = cats.map(\.id)
             let enumKeys = vm.availableCategories.map(\.rawValue)
-            if !enumKeys.contains(selectedCategoryKey) && !names.contains(selectedCategoryKey) {
-                selectedCategoryKey = vm.availableCategories.first?.rawValue ?? names.first ?? ""
+            if !enumKeys.contains(selectedCategoryKey) && !ids.contains(selectedCategoryKey) {
+                selectedCategoryKey = vm.availableCategories.first?.rawValue ?? ids.first ?? ""
             }
         }
     }
@@ -155,9 +157,9 @@ struct SessionSetupSheet: View {
     }
 
     private func customCategoryChip(_ category: CustomCategory) -> some View {
-        let selected = selectedCategoryKey == category.name
+        let selected = selectedCategoryKey == category.id
         let color = category.color
-        let canDelete = !vm.isCustomCategoryUsed(category.name)
+        let canDelete = !vm.isCustomCategoryUsed(category.id)
         return HStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: category.icon)
@@ -166,7 +168,7 @@ struct SessionSetupSheet: View {
                     .font(.system(size: 13, weight: .medium))
             }
             .contentShape(Rectangle())
-            .onTapGesture { selectedCategoryKey = category.name }
+            .onTapGesture { selectedCategoryKey = category.id }
 
             if canDelete {
                 Divider()
@@ -178,7 +180,7 @@ struct SessionSetupSheet: View {
                     .font(.system(size: 9, weight: .bold))
                     .padding(.trailing, 2)
                     .contentShape(Rectangle())
-                    .onTapGesture { vm.removeCustomCategory(category.name) }
+                    .onTapGesture { vm.removeCustomCategory(category.id) }
             }
         }
         .foregroundColor(selected ? .white : color)
@@ -403,21 +405,31 @@ struct SessionSetupSheet: View {
         let customName: String?
         let customColor: Color?
         let customIcon: String?
+        let customId: String?
         if let enumCat = SessionCategory(rawValue: selectedCategoryKey) {
             category = enumCat
             customName = nil
             customColor = nil
             customIcon = nil
+            customId = nil
+        } else if let custom = vm.customCategories.first(where: { $0.id == selectedCategoryKey }) {
+            category = .other
+            customId = custom.id
+            customName = custom.name
+            customColor = custom.color
+            customIcon = custom.icon
         } else {
             category = .other
             customName = selectedCategoryKey.isEmpty ? nil : selectedCategoryKey
             customColor = vm.colorForCustomCategory(selectedCategoryKey)
             customIcon = vm.iconForCustomCategory(selectedCategoryKey)
+            customId = selectedCategoryKey.isEmpty ? nil : selectedCategoryKey
         }
 
         let session = WorkSession(
             name: sessionName.trimmingCharacters(in: .whitespaces),
             category: category,
+            customCategoryId: customId,
             customCategoryName: customName,
             customCategoryColor: customColor,
             customCategoryIcon: customIcon,

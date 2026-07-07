@@ -1,0 +1,294 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isNonEmptyString(value, maxLen) {
+      return value is string
+        && value.size() > 0
+        && value.size() <= maxLen;
+    }
+
+    function isOptionalString(value, maxLen) {
+      return value == null
+        || (value is string && value.size() <= maxLen);
+    }
+
+    function isBoundedInt(value, min, max) {
+      return value is int && value >= min && value <= max;
+    }
+
+    function validStats(stats) {
+      return stats is map
+        && stats.keys().hasOnly([
+          'currentStreak',
+          'longestStreak',
+          'totalSessions',
+          'totalFocusMinutes',
+          'lastSessionDate'
+        ])
+        && isBoundedInt(stats.currentStreak, 0, 3660)
+        && isBoundedInt(stats.longestStreak, 0, 3660)
+        && isBoundedInt(stats.totalSessions, 0, 1000000)
+        && isBoundedInt(stats.totalFocusMinutes, 0, 100000000)
+        && (stats.lastSessionDate == null || stats.lastSessionDate is timestamp);
+    }
+
+    function validPreferences(prefs) {
+      return prefs is map
+        && prefs.keys().hasOnly([
+          'hiddenBuiltInCategories',
+          'pomodoroWorkMinutes',
+          'pomodoroBreakMinutes',
+          'pomodoroLongBreakMinutes',
+          'pomodorosUntilLongBreak',
+          'darkMode',
+          'dailyFocusGoalMinutes'
+        ])
+        && prefs.hiddenBuiltInCategories is list
+        && prefs.hiddenBuiltInCategories.size() <= 20
+        && isBoundedInt(prefs.pomodoroWorkMinutes, 1, 180)
+        && isBoundedInt(prefs.pomodoroBreakMinutes, 1, 60)
+        && isBoundedInt(prefs.pomodoroLongBreakMinutes, 1, 120)
+        && isBoundedInt(prefs.pomodorosUntilLongBreak, 1, 12)
+        && prefs.darkMode is bool
+        && isBoundedInt(prefs.dailyFocusGoalMinutes, 15, 1440);
+    }
+
+    function validCategoryRef(category) {
+      return category is map
+        && category.keys().hasAll(['type', 'key'])
+        && category.type in ['builtin', 'custom']
+        && isNonEmptyString(category.key, 128)
+        && isOptionalString(category.get('displayName', null), 64)
+        && isOptionalString(category.get('colorHex', null), 16)
+        && isOptionalString(category.get('icon', null), 64);
+    }
+
+    function validSessionData(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'category',
+          'mode',
+          'startTime',
+          'durationMinutes',
+          'pomodorosCompleted',
+          'status',
+          'notes',
+          'tasks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isNonEmptyString(data.name, 200)
+        && validCategoryRef(data.category)
+        && data.mode in ['pomodoro', 'custom', 'open']
+        && data.status in ['inProgress', 'completed', 'abandoned']
+        && data.startTime is timestamp
+        && (data.get('endTime', null) == null || data.endTime is timestamp)
+        && isBoundedInt(data.durationMinutes, 0, 1440)
+        && isBoundedInt(data.pomodorosCompleted, 0, 500)
+        && data.notes is string
+        && data.notes.size() <= 5000
+        && data.tasks is list
+        && data.tasks.size() <= 100
+        && (data.get('customIntervalMinutes', null) == null
+          || isBoundedInt(data.customIntervalMinutes, 1, 180))
+        && (data.get('plannedDurationMinutes', null) == null
+          || isBoundedInt(data.plannedDurationMinutes, 1, 1440))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function validCustomCategoryData(data, categoryId) {
+      return data.keys().hasAll(['id', 'name', 'colorHex', 'icon', 'createdAt'])
+        && data.id == categoryId
+        && isNonEmptyString(data.name, 64)
+        && isNonEmptyString(data.colorHex, 16)
+        && isNonEmptyString(data.icon, 64)
+        && data.createdAt is timestamp;
+    }
+
+    function validNotificationData(data, notificationId) {
+      return data.keys().hasAll([
+          'id',
+          'type',
+          'title',
+          'subtitle',
+          'icon',
+          'iconColorHex',
+          'read',
+          'createdAt'
+        ])
+        && data.id == notificationId
+        && data.type in [
+          'sessionCompleted',
+          'goalHit',
+          'streak',
+          'weeklySummary',
+          'feature'
+        ]
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.subtitle, 500)
+        && isNonEmptyString(data.icon, 64)
+        && isNonEmptyString(data.iconColorHex, 16)
+        && data.read is bool
+        && (data.get('relatedSessionId', null) == null
+          || isNonEmptyString(data.relatedSessionId, 64))
+        && data.createdAt is timestamp;
+    }
+
+    function validActiveSessionData(data) {
+      return data.keys().hasAll([
+          'session',
+          'elapsedSeconds',
+          'pomodoroPhase',
+          'pomodoroSecondsRemaining',
+          'pomodorosCompletedThisCycle',
+          'isPaused',
+          'activeWorkMinutes',
+          'lastTickAt'
+        ])
+        && validSessionData(data.session)
+        && isBoundedInt(data.elapsedSeconds, 0, 86400)
+        && data.pomodoroPhase in ['work', 'shortBreak', 'longBreak']
+        && isBoundedInt(data.pomodoroSecondsRemaining, 0, 86400)
+        && isBoundedInt(data.pomodorosCompletedThisCycle, 0, 500)
+        && data.isPaused is bool
+        && isBoundedInt(data.activeWorkMinutes, 1, 180)
+        && data.lastTickAt is timestamp
+        && data.session.status == 'inProgress';
+    }
+
+    function validUserCreate(userId) {
+      return request.resource.data.keys().hasAll([
+          'id',
+          'displayName',
+          'email',
+          'createdAt',
+          'stats',
+          'preferences'
+        ])
+        && request.resource.data.id == userId
+        && isNonEmptyString(request.resource.data.displayName, 100)
+        && isNonEmptyString(request.resource.data.email, 320)
+        && request.resource.data.createdAt is timestamp
+        && validStats(request.resource.data.stats)
+        && validPreferences(request.resource.data.preferences)
+        && isOptionalString(request.resource.data.get('photoURL', null), 2048);
+    }
+
+    function validUserUpdate(userId) {
+      return request.resource.data.id == userId
+        && isNonEmptyString(request.resource.data.displayName, 100)
+        && isNonEmptyString(request.resource.data.email, 320)
+        && request.resource.data.createdAt is timestamp
+        && validStats(request.resource.data.stats)
+        && validPreferences(request.resource.data.preferences)
+        && isOptionalString(request.resource.data.get('photoURL', null), 2048);
+    }
+
+    // -------------------------------------------------------------------------
+    // users/{userId}
+    // -------------------------------------------------------------------------
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+
+      allow create: if isOwner(userId) && validUserCreate(userId);
+
+      allow update: if isOwner(userId)
+        && validUserUpdate(userId)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.email == resource.data.email;
+
+      allow delete: if isOwner(userId);
+
+      // -----------------------------------------------------------------------
+      // users/{userId}/sessions/{sessionId}
+      // -----------------------------------------------------------------------
+
+      match /sessions/{sessionId} {
+        allow read: if isOwner(userId);
+
+        allow create: if isOwner(userId)
+          && request.resource.data.id == sessionId
+          && validSessionData(request.resource.data);
+
+        allow update: if isOwner(userId)
+          && request.resource.data.id == sessionId
+          && validSessionData(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.startTime == resource.data.startTime;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // users/{userId}/customCategories/{categoryId}
+      // -----------------------------------------------------------------------
+
+      match /customCategories/{categoryId} {
+        allow read: if isOwner(userId);
+
+        allow create: if isOwner(userId)
+          && validCustomCategoryData(request.resource.data, categoryId);
+
+        allow update: if isOwner(userId)
+          && validCustomCategoryData(request.resource.data, categoryId)
+          && request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // users/{userId}/notifications/{notificationId}
+      // -----------------------------------------------------------------------
+
+      match /notifications/{notificationId} {
+        allow read: if isOwner(userId);
+
+        allow create: if isOwner(userId)
+          && validNotificationData(request.resource.data, notificationId);
+
+        // Users may only mark notifications as read — not rewrite content.
+        allow update: if isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+          && resource.data.read == false
+          && request.resource.data.read == true;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // users/{userId}/activeSession/current
+      // -----------------------------------------------------------------------
+
+      match /activeSession/{docId} {
+        allow read: if isOwner(userId);
+
+        allow create, update: if isOwner(userId)
+          && docId == 'current'
+          && validActiveSessionData(request.resource.data);
+
+        allow delete: if isOwner(userId) && docId == 'current';
+      }
+    }
+
+    // Deny everything outside users/{uid}/…
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

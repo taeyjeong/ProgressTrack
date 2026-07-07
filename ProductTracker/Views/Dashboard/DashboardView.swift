@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DashboardView: View {
+    @Environment(AuthViewModel.self) private var authVM
     @Environment(SessionViewModel.self) private var vm
     @Binding var showSetup: Bool
     @State private var showProfile = false
@@ -20,6 +21,7 @@ struct DashboardView: View {
         .background(AppColors.background.ignoresSafeArea())
         .sheet(isPresented: $showProfile) {
             ProfileView()
+                .environment(authVM)
                 .environment(vm)
         }
         .sheet(isPresented: $showNotifications) {

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AuthViewModel.self) private var authVM
     @Environment(SessionViewModel.self) private var vm
     @Environment(AppearanceManager.self) private var appearanceManager
 
@@ -41,10 +42,10 @@ struct ProfileView: View {
             }
             .padding(.top, 12)
 
-            Text("Alex Morgan")
+            Text(authVM.displayName)
                 .font(.system(size: 20, weight: .bold))
                 .foregroundColor(AppColors.text)
-            Text("alex.morgan@example.com")
+            Text(authVM.email)
                 .font(.system(size: 14))
                 .foregroundColor(AppColors.textSecondary)
         }
@@ -86,7 +87,10 @@ struct ProfileView: View {
             settingsRow(icon: "bell.fill", label: "Notification Settings")
             settingsRow(icon: "target", label: "Focus Preferences")
             settingsRow(icon: "questionmark.circle.fill", label: "Help & Support")
-            settingsRow(icon: "arrow.right.square.fill", label: "Log Out", tint: AppColors.warning)
+            Button(action: { authVM.signOut() }) {
+                settingsRow(icon: "arrow.right.square.fill", label: "Log Out", tint: AppColors.warning)
+            }
+            .buttonStyle(.plain)
         }
         .background(
             RoundedRectangle(cornerRadius: 14)

@@ -57,7 +57,9 @@ enum SessionCategory: String, CaseIterable, Identifiable {
     }
 }
 
-enum SessionStatus { case inProgress, completed, abandoned }
+enum SessionStatus: String {
+    case inProgress, completed, abandoned
+}
 
 enum AnalyticsRange: String, CaseIterable, Identifiable {
     case allTime = "All Time"
@@ -95,10 +97,17 @@ struct CategoryBreakdownItem: Identifiable {
 }
 
 struct CustomCategory: Identifiable, Hashable {
-    var id: String { name }
+    var id: String
     var name: String
     var color: Color
     var icon: String
+
+    init(id: String = UUID().uuidString, name: String, color: Color, icon: String) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.icon = icon
+    }
 }
 
 struct SessionTask: Identifiable {
@@ -112,6 +121,7 @@ struct WorkSession: Identifiable {
     var id = UUID()
     var name: String
     var category: SessionCategory
+    var customCategoryId: String? = nil
     var customCategoryName: String? = nil
     var customCategoryColor: Color? = nil
     var customCategoryIcon: String? = nil
