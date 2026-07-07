@@ -1,7 +1,11 @@
+# ================================
 # Xcode
-#
+# ================================
+
+## Build generated
 build/
 DerivedData/
+*.moved-aside
 *.pbxuser
 !default.pbxuser
 *.mode1v3
@@ -10,38 +14,124 @@ DerivedData/
 !default.mode2v3
 *.perspectivev3
 !default.perspectivev3
+
+## User settings
 xcuserdata/
-*.xccheckout
-*.moved-aside
+
+## Xcode state
 *.xcuserstate
 *.xcscmblueprint
-*.hmap
+*.xccheckout
 
+## Build artifacts
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.app
+*.xcarchive
+
+## Indexing, logs, profiling
+Index.noindex/
+*.indexstore
+Logs/
+TestResults/
+*.xcactivitylog
+*.xcresult
+*.profraw
+*.profdata
+*.trace
+
+# ================================
 # Swift Package Manager
+# ================================
+.swiftpm/
 .build/
 Packages/
 Package.pins
-Package.resolved
-*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+# Keep Package.resolved committed for reproducible Firebase SDK versions.
+*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration/
 
-# CocoaPods
+# ================================
+# CocoaPods / Carthage
+# ================================
 Pods/
-
-# Carthage
+Podfile.lock
 Carthage/Build/
+Carthage/Checkouts/
 
+# ================================
 # fastlane
+# ================================
 fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
-fastlane/test_output
+fastlane/test_output/
 
+# ================================
+# Firebase
+# ================================
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+database-debug.log
+pubsub-debug.log
+storage-debug.log
+functions/node_modules/
+functions/lib/
+
+# ================================
 # Secrets / local config
+# ================================
 *.xcconfig.local
 .env
-.env.local
+.env.*
+*.env
+!.env.example
+*.secret
+*.secrets
+secrets/
+Secrets/
 Secrets.swift
+**/APIKeys.swift
+**/Keys.swift
 GoogleService-Info.plist
 
+# ================================
+# IDE & editors
+# ================================
+.vscode/
+*.code-workspace
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+
+# ================================
 # macOS
+# ================================
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+Icon
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+
+# ================================
+# Testing & misc
+# ================================
+coverage/
+*.log
+*.tmp
+*.temp
+*.bak
+*.orig
+.claude/
