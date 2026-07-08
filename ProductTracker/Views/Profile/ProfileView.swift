@@ -4,6 +4,7 @@ struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(SessionViewModel.self) private var vm
     @Environment(AppearanceManager.self) private var appearanceManager
+    @Environment(AuthService.self) private var authService
 
     var body: some View {
         NavigationStack {
@@ -41,10 +42,10 @@ struct ProfileView: View {
             }
             .padding(.top, 12)
 
-            Text("Alex Morgan")
+            Text(authService.currentUser?.displayName.isEmpty == false ? authService.currentUser!.displayName : "Account")
                 .font(.system(size: 20, weight: .bold))
                 .foregroundColor(AppColors.text)
-            Text("alex.morgan@example.com")
+            Text(authService.currentUser?.email ?? "")
                 .font(.system(size: 14))
                 .foregroundColor(AppColors.textSecondary)
         }
@@ -86,7 +87,10 @@ struct ProfileView: View {
             settingsRow(icon: "bell.fill", label: "Notification Settings")
             settingsRow(icon: "target", label: "Focus Preferences")
             settingsRow(icon: "questionmark.circle.fill", label: "Help & Support")
-            settingsRow(icon: "arrow.right.square.fill", label: "Log Out", tint: AppColors.warning)
+            settingsRow(icon: "arrow.right.square.fill", label: "Log Out", tint: AppColors.warning) {
+                authService.signOut()
+                dismiss()
+            }
         }
         .background(
             RoundedRectangle(cornerRadius: 14)
@@ -116,7 +120,7 @@ struct ProfileView: View {
         .padding(.vertical, 14)
     }
 
-    private func settingsRow(icon: String, label: String, tint: Color = AppColors.text) -> some View {
+    private func settingsRow(icon: String, label: String, tint: Color = AppColors.text, action: (() -> Void)? = nil) -> some View {
         HStack(spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 15))
@@ -133,6 +137,7 @@ struct ProfileView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .contentShape(Rectangle())
+        .onTapGesture { action?() }
     }
 
     private func formatHours(_ minutes: Int) -> String {

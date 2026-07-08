@@ -1,4 +1,5 @@
 import SwiftUI
+import FirebaseFirestore
 
 // MARK: - Enums
 
@@ -57,7 +58,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
     }
 }
 
-enum SessionStatus { case inProgress, completed, abandoned }
+enum SessionStatus: String { case inProgress, completed, abandoned }
 
 enum AnalyticsRange: String, CaseIterable, Identifiable {
     case allTime = "All Time"
@@ -99,17 +100,61 @@ struct CustomCategory: Identifiable, Hashable {
     var name: String
     var color: Color
     var icon: String
+    var createdAt: Date = Date()
 }
 
-struct SessionTask: Identifiable {
+extension CustomCategory {
+    var firestoreData: [String: Any] {
+        [
+            "name": name,
+            "colorHex": color.toHexString(),
+            "icon": icon,
+            "createdAt": Timestamp(date: createdAt),
+        ]
+    }
+
+    init?(data: [String: Any]) {
+        guard
+            let name = data["name"] as? String,
+            let colorHex = data["colorHex"] as? String,
+            let icon = data["icon"] as? String
+        else { return nil }
+        self.name = name
+        self.color = Color(hex: colorHex)
+        self.icon = icon
+        self.createdAt = (data["createdAt"] as? Timestamp)?.dateValue() ?? Date()
+    }
+}
+
+struct SessionTask: Identifiable, Hashable {
     var id = UUID()
     var title: String
     var completed = false
     var completedAt: Date?
 }
 
+extension SessionTask {
+    var firestoreData: [String: Any] {
+        var data: [String: Any] = ["id": id.uuidString, "title": title, "completed": completed]
+        if let completedAt { data["completedAt"] = Timestamp(date: completedAt) }
+        return data
+    }
+
+    init?(data: [String: Any]) {
+        guard
+            let idString = data["id"] as? String,
+            let id = UUID(uuidString: idString),
+            let title = data["title"] as? String
+        else { return nil }
+        self.id = id
+        self.title = title
+        self.completed = data["completed"] as? Bool ?? false
+        self.completedAt = (data["completedAt"] as? Timestamp)?.dateValue()
+    }
+}
+
 struct WorkSession: Identifiable {
-    var id = UUID()
+    var id: String = UUID().uuidString
     var name: String
     var category: SessionCategory
     var customCategoryName: String? = nil
@@ -125,6 +170,8 @@ struct WorkSession: Identifiable {
     var status: SessionStatus = .inProgress
     var notes = ""
     var tasks: [SessionTask] = []
+    var createdAt: Date = Date()
+    var updatedAt: Date = Date()
 
     var tasksCompleted: Int { tasks.filter { $0.completed }.count }
     var tasksTotal: Int { tasks.count }
@@ -170,91 +217,183 @@ struct WorkSession: Identifiable {
     var dateTimeSummary: String { "\(dateText) · \(timeRangeText)" }
 }
 
-// MARK: - Mock Data
+// MARK: - Firestore Bridge
 
 extension WorkSession {
-    static let mockSessions: [WorkSession] = {
-        let cal = Calendar.current
-        let now = Date()
-
-        func ago(_ h: Int) -> Date { cal.date(byAdding: .hour, value: -h, to: now)! }
-        func daysAgo(_ d: Int) -> Date { cal.date(byAdding: .day, value: -d, to: now)! }
-
-        return [
-            WorkSession(
-                id: UUID(), name: "Build ProductTracker UI",
-                category: .development, mode: .pomodoro, plannedDurationMinutes: 100,
-                startTime: ago(3), endTime: ago(1), durationMinutes: 60,
-                pomodorosCompleted: 2, status: .completed,
-                notes: "Dashboard and setup sheet done. Timer logic needs polish.",
-                tasks: [
-                    SessionTask(title: "Dashboard layout", completed: true),
-                    SessionTask(title: "Session setup sheet", completed: true),
-                    SessionTask(title: "Active timer view", completed: true),
-                    SessionTask(title: "History tab", completed: false),
-                ]
-            ),
-            WorkSession(
-                id: UUID(), name: "Write onboarding copy",
-                category: .writing, mode: .custom, plannedDurationMinutes: 45,
-                startTime: ago(26), endTime: ago(25), durationMinutes: 45,
-                pomodorosCompleted: 0, status: .completed,
-                notes: "All three screens covered.",
-                tasks: [
-                    SessionTask(title: "Welcome screen copy", completed: true),
-                    SessionTask(title: "Feature highlights text", completed: true),
-                    SessionTask(title: "CTA button text", completed: true),
-                ]
-            ),
-            WorkSession(
-                id: UUID(), name: "Competitor research",
-                category: .research, mode: .open, plannedDurationMinutes: nil,
-                startTime: ago(29), endTime: ago(27), durationMinutes: 90,
-                pomodorosCompleted: 0, status: .completed, notes: "",
-                tasks: [
-                    SessionTask(title: "Notion analysis", completed: true),
-                    SessionTask(title: "Todoist review", completed: true),
-                    SessionTask(title: "Linear UI patterns", completed: false),
-                ]
-            ),
-            WorkSession(
-                id: UUID(), name: "Design system setup",
-                category: .design, mode: .pomodoro, plannedDurationMinutes: 125,
-                startTime: daysAgo(2),
-                endTime: cal.date(byAdding: .hour, value: 2, to: daysAgo(2))!,
-                durationMinutes: 120, pomodorosCompleted: 5, status: .completed,
-                notes: "Color tokens, typography, component stubs done.",
-                tasks: [
-                    SessionTask(title: "Color tokens", completed: true),
-                    SessionTask(title: "Typography scale", completed: true),
-                    SessionTask(title: "Button variants", completed: true),
-                    SessionTask(title: "Card components", completed: true),
-                    SessionTask(title: "Input fields", completed: false),
-                ]
-            ),
-            WorkSession(
-                id: UUID(), name: "Q3 planning doc",
-                category: .admin, mode: .custom, plannedDurationMinutes: 30,
-                startTime: daysAgo(3),
-                endTime: cal.date(byAdding: .minute, value: 28, to: daysAgo(3))!,
-                durationMinutes: 28, pomodorosCompleted: 0, status: .completed, notes: "",
-                tasks: [
-                    SessionTask(title: "Review last quarter OKRs", completed: true),
-                    SessionTask(title: "Draft Q3 roadmap", completed: true),
-                ]
-            ),
-            WorkSession(
-                id: UUID(), name: "API integration",
-                category: .development, mode: .pomodoro, plannedDurationMinutes: 100,
-                startTime: daysAgo(5),
-                endTime: cal.date(byAdding: .hour, value: 1, to: daysAgo(5))!,
-                durationMinutes: 75, pomodorosCompleted: 3, status: .completed, notes: "",
-                tasks: [
-                    SessionTask(title: "Auth flow", completed: true),
-                    SessionTask(title: "Session endpoints", completed: true),
-                    SessionTask(title: "Error handling", completed: false),
-                ]
-            ),
+    var firestoreData: [String: Any] {
+        let isCustom = category == .other && customCategoryName != nil
+        var data: [String: Any] = [
+            "name": name,
+            "categoryKey": isCustom ? (customCategoryName ?? category.rawValue) : category.rawValue,
+            "isCustomCategory": isCustom,
+            "mode": mode.rawValue,
+            "startTime": Timestamp(date: startTime),
+            "durationMinutes": durationMinutes,
+            "pomodorosCompleted": pomodorosCompleted,
+            "status": status.rawValue,
+            "notes": notes,
+            "tasks": tasks.map { $0.firestoreData },
+            "createdAt": Timestamp(date: createdAt),
+            "updatedAt": Timestamp(date: Date()),
         ]
+        if let endTime { data["endTime"] = Timestamp(date: endTime) }
+        if let customIntervalMinutes { data["customIntervalMinutes"] = customIntervalMinutes }
+        if let plannedDurationMinutes { data["plannedDurationMinutes"] = plannedDurationMinutes }
+        if isCustom, let hex = customCategoryColor?.toHexString() { data["customCategoryColorHex"] = hex }
+        if isCustom, let icon = customCategoryIcon { data["customCategoryIcon"] = icon }
+        return data
+    }
+
+    init?(id: String, data: [String: Any]) {
+        guard
+            let name = data["name"] as? String,
+            let categoryKey = data["categoryKey"] as? String,
+            let modeRaw = data["mode"] as? String,
+            let mode = SessionMode(rawValue: modeRaw),
+            let startTime = (data["startTime"] as? Timestamp)?.dateValue(),
+            let statusRaw = data["status"] as? String,
+            let status = SessionStatus(rawValue: statusRaw)
+        else { return nil }
+
+        let isCustom = data["isCustomCategory"] as? Bool ?? false
+        self.id = id
+        self.name = name
+        self.category = isCustom ? .other : (SessionCategory(rawValue: categoryKey) ?? .other)
+        self.customCategoryName = isCustom ? categoryKey : nil
+        self.customCategoryColor = (data["customCategoryColorHex"] as? String).map { Color(hex: $0) }
+        self.customCategoryIcon = data["customCategoryIcon"] as? String
+        self.mode = mode
+        self.customIntervalMinutes = data["customIntervalMinutes"] as? Int
+        self.plannedDurationMinutes = data["plannedDurationMinutes"] as? Int
+        self.startTime = startTime
+        self.endTime = (data["endTime"] as? Timestamp)?.dateValue()
+        self.durationMinutes = data["durationMinutes"] as? Int ?? 0
+        self.pomodorosCompleted = data["pomodorosCompleted"] as? Int ?? 0
+        self.status = status
+        self.notes = data["notes"] as? String ?? ""
+        self.tasks = (data["tasks"] as? [[String: Any]] ?? []).compactMap { SessionTask(data: $0) }
+        self.createdAt = (data["createdAt"] as? Timestamp)?.dateValue() ?? startTime
+        self.updatedAt = (data["updatedAt"] as? Timestamp)?.dateValue() ?? startTime
+    }
+}
+
+// MARK: - User Profile
+
+struct UserPreferences {
+    var pomodoroWorkMinutes = 25
+    var pomodoroBreakMinutes = 5
+    var pomodoroLongBreakMinutes = 15
+    var pomodorosUntilLongBreak = 4
+    var dailyFocusGoalMinutes = 120
+    var darkMode = false
+
+    init() {}
+
+    init(data: [String: Any]) {
+        pomodoroWorkMinutes = data["pomodoroWorkMinutes"] as? Int ?? 25
+        pomodoroBreakMinutes = data["pomodoroBreakMinutes"] as? Int ?? 5
+        pomodoroLongBreakMinutes = data["pomodoroLongBreakMinutes"] as? Int ?? 15
+        pomodorosUntilLongBreak = data["pomodorosUntilLongBreak"] as? Int ?? 4
+        dailyFocusGoalMinutes = data["dailyFocusGoalMinutes"] as? Int ?? 120
+        darkMode = data["darkMode"] as? Bool ?? false
+    }
+
+    var firestoreData: [String: Any] {
+        [
+            "pomodoroWorkMinutes": pomodoroWorkMinutes,
+            "pomodoroBreakMinutes": pomodoroBreakMinutes,
+            "pomodoroLongBreakMinutes": pomodoroLongBreakMinutes,
+            "pomodorosUntilLongBreak": pomodorosUntilLongBreak,
+            "dailyFocusGoalMinutes": dailyFocusGoalMinutes,
+            "darkMode": darkMode,
+        ]
+    }
+}
+
+struct UserProfile {
+    var id: String
+    var displayName: String
+    var email: String
+    var streakCount: Int
+    var longestStreak: Int
+    var totalFocusMinutes: Int
+    var lastSessionDate: Date?
+    var preferences: UserPreferences
+
+    init?(id: String, data: [String: Any]) {
+        self.id = id
+        self.displayName = data["displayName"] as? String ?? ""
+        self.email = data["email"] as? String ?? ""
+        self.streakCount = data["streakCount"] as? Int ?? 0
+        self.longestStreak = data["longestStreak"] as? Int ?? 0
+        self.totalFocusMinutes = data["totalFocusMinutes"] as? Int ?? 0
+        self.lastSessionDate = (data["lastSessionDate"] as? Timestamp)?.dateValue()
+        self.preferences = UserPreferences(data: data["preferences"] as? [String: Any] ?? [:])
+    }
+}
+
+// MARK: - Notifications
+
+enum NotificationKind: String {
+    case sessionCompleted, goalHit, streak, weeklySummary, feature
+}
+
+struct AppNotification: Identifiable {
+    var id: String
+    var kind: NotificationKind
+    var icon: String
+    var iconColorHex: String
+    var title: String
+    var subtitle: String
+    var read: Bool
+    var createdAt: Date
+    var relatedSessionId: String?
+
+    var iconColor: Color { Color(hex: iconColorHex) }
+
+    var timeAgoText: String {
+        Self.relativeFormatter.localizedString(for: createdAt, relativeTo: Date())
+    }
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .abbreviated
+        return f
     }()
+}
+
+extension AppNotification {
+    var firestoreData: [String: Any] {
+        var data: [String: Any] = [
+            "type": kind.rawValue,
+            "icon": icon,
+            "iconColorHex": iconColorHex,
+            "title": title,
+            "subtitle": subtitle,
+            "read": read,
+            "createdAt": Timestamp(date: createdAt),
+        ]
+        if let relatedSessionId { data["relatedSessionId"] = relatedSessionId }
+        return data
+    }
+
+    init?(id: String, data: [String: Any]) {
+        guard
+            let typeRaw = data["type"] as? String,
+            let kind = NotificationKind(rawValue: typeRaw),
+            let icon = data["icon"] as? String,
+            let iconColorHex = data["iconColorHex"] as? String,
+            let title = data["title"] as? String,
+            let subtitle = data["subtitle"] as? String
+        else { return nil }
+        self.id = id
+        self.kind = kind
+        self.icon = icon
+        self.iconColorHex = iconColorHex
+        self.title = title
+        self.subtitle = subtitle
+        self.read = data["read"] as? Bool ?? false
+        self.createdAt = (data["createdAt"] as? Timestamp)?.dateValue() ?? Date()
+        self.relatedSessionId = data["relatedSessionId"] as? String
+    }
 }

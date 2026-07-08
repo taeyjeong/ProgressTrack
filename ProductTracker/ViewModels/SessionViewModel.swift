@@ -3,8 +3,11 @@ import Observation
 
 @Observable
 class SessionViewModel {
-    // MARK: - History
-    var sessions: [WorkSession] = WorkSession.mockSessions
+    private let firestore = FirestoreService()
+
+    // MARK: - History (Firestore-backed)
+
+    var sessions: [WorkSession] { firestore.sessions }
 
     // MARK: - Active session
     var activeSession: WorkSession?
@@ -18,7 +21,10 @@ class SessionViewModel {
 
     // MARK: - Categories
     var availableCategories: [SessionCategory] = SessionCategory.allCases.filter { $0 != .other }
-    var customCategories: [CustomCategory] = []
+    var customCategories: [CustomCategory] { firestore.customCategories }
+
+    // MARK: - Notifications (Firestore-backed)
+    var notifications: [AppNotification] { firestore.notifications }
 
     func colorForCustomCategory(_ name: String) -> Color {
         customCategories.first { $0.name == name }?.color ?? Color(hex: "#8E8E93")
@@ -44,23 +50,43 @@ class SessionViewModel {
     func addCustomCategory(_ name: String, color: Color, icon: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, !customCategories.contains(where: { $0.name == trimmed }) else { return }
-        customCategories.append(CustomCategory(name: trimmed, color: color, icon: icon))
+        firestore.addCustomCategory(CustomCategory(name: trimmed, color: color, icon: icon))
     }
 
     func removeCustomCategory(_ name: String) {
         guard !isCustomCategoryUsed(name) else { return }
-        customCategories.removeAll { $0.name == name }
+        firestore.removeCustomCategory(named: name)
     }
 
-    // MARK: - Settings
-    let pomodoroWorkMinutes = 25
-    let pomodoroBreakMinutes = 5
-    let pomodoroLongBreakMinutes = 15
-    let pomodorosUntilLongBreak = 4
+    func markNotificationRead(_ id: String) {
+        firestore.markNotificationRead(id)
+    }
+
+    // MARK: - Setup (called once per signed-in user)
+
+    func configure(userId: String) {
+        firestore.start(userId: userId)
+    }
+
+    func reset() {
+        timer?.invalidate()
+        timer = nil
+        activeSession = nil
+        isSessionActive = false
+        isPaused = false
+        firestore.stop()
+    }
+
+    // MARK: - Settings (fed from Firestore preferences, with sensible fallbacks)
+
+    var pomodoroWorkMinutes: Int { firestore.userProfile?.preferences.pomodoroWorkMinutes ?? 25 }
+    var pomodoroBreakMinutes: Int { firestore.userProfile?.preferences.pomodoroBreakMinutes ?? 5 }
+    var pomodoroLongBreakMinutes: Int { firestore.userProfile?.preferences.pomodoroLongBreakMinutes ?? 15 }
+    var pomodorosUntilLongBreak: Int { firestore.userProfile?.preferences.pomodorosUntilLongBreak ?? 4 }
 
     private var timer: Timer?
 
-    var streakCount: Int { 5 }
+    var streakCount: Int { firestore.userProfile?.streakCount ?? 0 }
     var recentSessions: [WorkSession] { Array(sessions.prefix(3)) }
 
     // MARK: - History grouping
@@ -178,6 +204,10 @@ class SessionViewModel {
     func resumeSession() { isPaused = false }
 
     func startSession(_ session: WorkSession) {
+        var session = session
+        session.status = .inProgress
+        firestore.createSession(session)
+
         activeSession = session
         isSessionActive = true
         isPaused = false
@@ -195,12 +225,26 @@ class SessionViewModel {
         timer?.invalidate()
         timer = nil
         guard var session = activeSession else { return }
-        session.endTime = Date()
+        let endTime = Date()
+        session.endTime = endTime
         session.durationMinutes = max(1, elapsedSeconds / 60)
         session.pomodorosCompleted = pomodorosCompletedThisCycle
         session.notes = notes
         session.status = .completed
-        sessions.insert(session, at: 0)
+        firestore.updateSession(session)
+        recomputeStreak(sessionEndedAt: endTime, durationMinutes: session.durationMinutes)
+        firestore.createNotification(AppNotification(
+            id: UUID().uuidString,
+            kind: .sessionCompleted,
+            icon: "checkmark.circle.fill",
+            iconColorHex: AppColors.primary.toHexString(),
+            title: "Session completed",
+            subtitle: "\"\(session.name)\" — \(session.formattedDuration) logged.",
+            read: false,
+            createdAt: endTime,
+            relatedSessionId: session.id
+        ))
+
         activeSession = nil
         isSessionActive = false
         isPaused = false
@@ -212,6 +256,7 @@ class SessionViewModel {
         session.tasks[idx].completed.toggle()
         session.tasks[idx].completedAt = session.tasks[idx].completed ? Date() : nil
         activeSession = session
+        firestore.updateSession(session)
     }
 
     func addTask(title: String) {
@@ -220,6 +265,7 @@ class SessionViewModel {
         guard var session = activeSession else { return }
         session.tasks.append(SessionTask(title: trimmed))
         activeSession = session
+        firestore.updateSession(session)
     }
 
     // MARK: - Private
@@ -250,5 +296,35 @@ class SessionViewModel {
             pomodoroPhase = .work
             pomodoroSecondsRemaining = activeWorkMinutes * 60
         }
+    }
+
+    private func recomputeStreak(sessionEndedAt date: Date, durationMinutes: Int) {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: date)
+        let profile = firestore.userProfile
+
+        let newStreak: Int
+        if let lastDate = profile?.lastSessionDate {
+            let lastDay = cal.startOfDay(for: lastDate)
+            if cal.isDate(lastDay, inSameDayAs: today) {
+                newStreak = profile?.streakCount ?? 1
+            } else if cal.dateComponents([.day], from: lastDay, to: today).day == 1 {
+                newStreak = (profile?.streakCount ?? 0) + 1
+            } else {
+                newStreak = 1
+            }
+        } else {
+            newStreak = 1
+        }
+
+        let longestStreak = max(newStreak, profile?.longestStreak ?? 0)
+        let totalFocusMinutes = (profile?.totalFocusMinutes ?? 0) + durationMinutes
+
+        firestore.updateUserStats(
+            streakCount: newStreak,
+            longestStreak: longestStreak,
+            totalFocusMinutes: totalFocusMinutes,
+            lastSessionDate: date
+        )
     }
 }
